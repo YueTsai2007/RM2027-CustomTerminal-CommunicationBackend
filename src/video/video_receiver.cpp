@@ -1,6 +1,7 @@
 #include "rm2027/video/video_receiver.h"
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -8,6 +9,8 @@
 #include <chrono>
 #include <algorithm>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 #include "rm2027/common/log.h"
 #include "rm2027/video/udp_header.h"
@@ -18,6 +21,116 @@ namespace {
 int64_t nowMs() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// 参数集文件校验：至少要有一个 VPS/SPS/PPS（HEVC 32/33/34）或 SPS/PPS（H.264 0x67/0x68）
+bool hasParamSets(const std::string &data) {
+    const auto *d = reinterpret_cast<const uint8_t *>(data.data());
+    const std::size_t n = data.size();
+    std::size_t i = 0;
+    while (i + 3 <= n) {
+        if (d[i] != 0 || d[i + 1] != 0) {
+            ++i;
+            continue;
+        }
+        std::size_t off = 0;
+        if (d[i + 2] == 1) {
+            off = i + 3;
+        } else if (i + 4 <= n && d[i + 2] == 0 && d[i + 3] == 1) {
+            off = i + 4;
+        } else {
+            ++i;
+            continue;
+        }
+        if (off < n) {
+            const int t265 = (d[off] >> 1) & 0x3F;
+            if (t265 == 32 || t265 == 33 || t265 == 34) return true;
+            if (d[off] == 0x67 || d[off] == 0x68) return true;
+        }
+        i = off;
+    }
+    return false;
+}
+
+bool fileReadable(const std::string &path) {
+    return !path.empty() && ::access(path.c_str(), R_OK) == 0;
+}
+
+// 本模块（共享库或可执行文件）所在目录
+std::string moduleDir() {
+    Dl_info info;
+    if (dladdr(reinterpret_cast<void *>(&moduleDir), &info) && info.dli_fname) {
+        std::string p = info.dli_fname;
+        const auto pos = p.find_last_of('/');
+        if (pos != std::string::npos) return p.substr(0, pos);
+    }
+    return {};
+}
+
+// 仓库内默认参数集文件的绝对路径。
+// 优先用构建时写入的仓库根目录；仓库被移动后从本模块所在目录向上找 assets/ 兜底。
+std::string defaultParamSetsPath() {
+#ifdef RM2027_REPO_ROOT
+    const std::string built = std::string(RM2027_REPO_ROOT) + "/assets/param_sets_2026.h265";
+    if (fileReadable(built)) return built;
+#endif
+    std::string dir = moduleDir();
+    for (int i = 0; i < 6 && !dir.empty(); ++i) {
+        const std::string p = dir + "/assets/param_sets_2026.h265";
+        if (fileReadable(p)) return p;
+        const auto pos = dir.find_last_of('/');
+        if (pos == std::string::npos) break;
+        dir = (pos == 0) ? "/" : dir.substr(0, pos);
+    }
+#ifdef RM2027_REPO_ROOT
+    return std::string(RM2027_REPO_ROOT) + "/assets/param_sets_2026.h265";
+#else
+    return {};
+#endif
+}
+
+// 解析调用方给的文件：绝对路径原样使用；相对路径按仓库根目录解析；
+// 空字符串使用默认参数集文件。
+std::string resolveParamSetsPath(const std::string &given) {
+    if (given.empty()) return defaultParamSetsPath();
+    if (given[0] == '/') return given;
+    std::string root;
+#ifdef RM2027_REPO_ROOT
+    root = RM2027_REPO_ROOT;
+#endif
+    if (!root.empty() && fileReadable(root)) return root + "/" + given;
+    std::string dir = moduleDir();
+    for (int i = 0; i < 6 && !dir.empty(); ++i) {
+        if (fileReadable(dir + "/assets/param_sets_2026.h265")) return dir + "/" + given;
+        const auto pos = dir.find_last_of('/');
+        if (pos == std::string::npos) break;
+        dir = (pos == 0) ? "/" : dir.substr(0, pos);
+    }
+    return given;
+}
+
+// 读取并校验参数集文件
+bool loadParamSetsFile(const std::string &path, std::string *data, std::string *error) {
+    if (path.empty()) {
+        if (error) *error = "找不到默认参数集文件 assets/param_sets_2026.h265";
+        return false;
+    }
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        if (error) *error = "无法打开参数集文件: " + path;
+        return false;
+    }
+    std::string d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (d.empty()) {
+        if (error) *error = "参数集文件为空: " + path;
+        return false;
+    }
+    if (!hasParamSets(d)) {
+        if (error) *error = "参数集文件里没有 VPS/SPS/PPS（需要 Annex-B 码流）: " + path;
+        return false;
+    }
+    *data = std::move(d);
+    return true;
 }
 } // namespace
 
@@ -62,7 +175,28 @@ VideoCodecMode VideoReceiver::codecMode() const {
 }
 
 bool VideoReceiver::start(std::string *error) {
+    return startImpl(false, std::string(), error);
+}
+
+bool VideoReceiver::startWithParamSets(const std::string &paramSetsFile, std::string *error) {
+    return startImpl(true, paramSetsFile, error);
+}
+
+std::string VideoReceiver::defaultParamSetsFile() { return defaultParamSetsPath(); }
+
+bool VideoReceiver::startImpl(bool useParamSets, const std::string &paramSetsFile,
+                              std::string *error) {
     if (running_.load()) return true;
+
+    // 固定参数集：可选，用于流里没带 VPS/SPS/PPS 的场景（例如中途接入）。
+    decoder_->setExtradata(std::string());
+    if (useParamSets) {
+        const std::string path = resolveParamSetsPath(paramSetsFile);
+        std::string data;
+        if (!loadParamSetsFile(path, &data, error)) return false;
+        decoder_->setExtradata(data);
+        RM_INFO("video-rx", "已加载固定参数集: " << path << " (" << data.size() << " 字节)");
+    }
 
     socket_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (socket_ < 0) {

@@ -3,8 +3,11 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mem.h>
 #include <libswscale/swscale.h>
 }
+
+#include <cstring>
 
 #include "rm2027/common/log.h"
 
@@ -150,6 +153,7 @@ struct VideoDecoder::Impl {
     bool flushed{false};
     int srcFormat{-1};
     int srcW{0}, srcH{0};
+    std::string extradata;      // 固定参数集（Annex-B），open() 时交给解码器
 };
 
 VideoDecoder::VideoDecoder() : impl_(std::make_unique<Impl>()) {}
@@ -172,6 +176,11 @@ void VideoDecoder::close() {
     impl_->srcFormat = -1;
     impl_->srcW = impl_->srcH = 0;
     impl_->flushed = false;
+}
+
+void VideoDecoder::setExtradata(const std::string &extradata) {
+    impl_->extradata = extradata;
+    if (impl_->ctx) close();   // 下一次 decode 时按新参数集重新打开
 }
 
 bool VideoDecoder::open(VideoCodec codec, std::string *error) {
@@ -200,6 +209,20 @@ bool VideoDecoder::open(VideoCodec codec, std::string *error) {
     // 对逐 AU 喂入的低延迟预览是致命的（实测 91 帧只吐出 4 帧）。
     impl_->ctx->thread_count = 0;
     impl_->ctx->thread_type = FF_THREAD_SLICE;
+
+    // 固定参数集：作为 extradata 交给解码器（Annex-B 的 VPS/SPS/PPS），
+    // 码流里没带参数集时也能起解。
+    if (!impl_->extradata.empty()) {
+        impl_->ctx->extradata = static_cast<uint8_t *>(
+            av_mallocz(impl_->extradata.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+        if (!impl_->ctx->extradata) {
+            if (error) *error = "分配 extradata 失败";
+            close();
+            return false;
+        }
+        std::memcpy(impl_->ctx->extradata, impl_->extradata.data(), impl_->extradata.size());
+        impl_->ctx->extradata_size = static_cast<int>(impl_->extradata.size());
+    }
 
     const int ret = avcodec_open2(impl_->ctx, dec, nullptr);
     if (ret < 0) {

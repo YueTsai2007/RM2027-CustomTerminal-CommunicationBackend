@@ -39,6 +39,10 @@ public:
     bool open(VideoCodec codec, std::string *error);
     void close();
 
+    // 注入固定参数集（Annex-B 的 VPS/SPS/PPS）。流里没带参数集时用它让解码器起解；
+    // 空字符串表示不注入。设置后下一次 open() 生效。
+    void setExtradata(const std::string &extradata);
+
     // 是否已经打开
     bool isOpen() const;
 

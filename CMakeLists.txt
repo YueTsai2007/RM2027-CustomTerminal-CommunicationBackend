@@ -128,7 +128,12 @@ add_library(rm2027_video STATIC
     src/video/video_sender.cpp
     src/video/video_receiver.cpp
 )
-target_link_libraries(rm2027_video PUBLIC rm2027_core Threads::Threads PkgConfig::FFMPEG)
+target_link_libraries(rm2027_video PUBLIC rm2027_core Threads::Threads PkgConfig::FFMPEG
+                                  ${CMAKE_DL_LIBS})
+# 默认参数集文件在仓库 assets/ 下；把仓库根目录写进二进制，
+# 这样调用方在任何工作目录运行都能解析到（见 VideoReceiver::defaultParamSetsFile）
+target_compile_definitions(rm2027_video PRIVATE
+    RM2027_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 
 if(RM_BUILD_VIDEO)
     add_executable(rm_video_tx src/video/main_tx.cpp)

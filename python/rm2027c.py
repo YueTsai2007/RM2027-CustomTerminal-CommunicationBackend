@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 __all__ = ["MessageInfo", "messages", "message_names", "message_info",
-           "Client", "Server", "library_path", "version",
+           "Client", "Server", "library_path", "version", "default_param_sets_file",
            "set_radar_wire_format", "radar_wire_format",
            "RADAR_WIRE_NESTED", "RADAR_WIRE_FLAT",
            "VideoSender", "VideoReceiver", "VideoFrame", "VideoSenderStats",
@@ -167,6 +167,10 @@ _lib.rm_video_receiver_new.argtypes = [c_char_p, c_uint16]
 _lib.rm_video_receiver_free.argtypes = [c_void_p]
 _lib.rm_video_receiver_start.restype = c_int
 _lib.rm_video_receiver_start.argtypes = [c_void_p]
+_lib.rm_video_receiver_start_with_param_sets.restype = c_int
+_lib.rm_video_receiver_start_with_param_sets.argtypes = [c_void_p, c_char_p]
+_lib.rm_default_param_sets_file.restype = c_char_p
+_lib.rm_default_param_sets_file.argtypes = []
 _lib.rm_video_receiver_stop.argtypes = [c_void_p]
 _lib.rm_video_receiver_is_running.restype = c_int
 _lib.rm_video_receiver_is_running.argtypes = [c_void_p]
@@ -227,6 +231,11 @@ def radar_wire_format() -> str:
 
 def version() -> str:
     return _lib.rm_version().decode("utf-8", "replace")
+
+
+def default_param_sets_file() -> str:
+    """仓库内默认参数集文件（assets/param_sets_2026.h265）的绝对路径。"""
+    return (_lib.rm_default_param_sets_file() or b"").decode("utf-8", "replace")
 
 
 def _last_error() -> str:
@@ -740,6 +749,16 @@ class VideoReceiver:
         CODEC_AUTO —— 默认，用探针自动探测码流格式
         CODEC_H265 / CODEC_H264 / CODEC_JPEG —— 手动固定，完全跳过探测
       也可以用 set_codec_mode() 在**运行中**随时切换。
+
+    固定参数集：
+        码流里没带 VPS/SPS/PPS 时（例如中途接入），用事先抓到的参数集文件起解：
+
+            rx = VideoReceiver(port=3334)
+            rx.start_with_param_sets()                              # 用仓库默认文件
+            rx.start_with_param_sets("assets/param_sets_2026.h265") # 指定文件
+
+        文件内容是 Annex-B 的 VPS/SPS/PPS 原始字节。路径支持绝对路径；相对路径按
+        仓库根目录解析（与运行目录无关）；留空使用 assets/param_sets_2026.h265。
     """
 
     def __init__(self, bind: str = "0.0.0.0", port: int = 3334,
@@ -779,7 +798,15 @@ class VideoReceiver:
 
     # -- 生命周期 --
     def start(self) -> "VideoReceiver":
+        """正常启动（不使用固定参数集）。"""
         self._check(_lib.rm_video_receiver_start(self._h))
+        return self
+
+    def start_with_param_sets(self, param_sets_file: Optional[str] = None) -> "VideoReceiver":
+        """用固定参数集启动。param_sets_file 为空时使用仓库内默认文件
+        assets/param_sets_2026.h265；相对路径按仓库根目录解析，绝对路径直接使用。"""
+        self._check(_lib.rm_video_receiver_start_with_param_sets(
+            self._h, (param_sets_file or "").encode()))
         return self
 
     def stop(self) -> None:

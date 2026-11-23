@@ -47,7 +47,17 @@ public:
     VideoReceiver(const VideoReceiver &) = delete;
     VideoReceiver &operator=(const VideoReceiver &) = delete;
 
+    // 正常启动（不使用固定参数集）
     bool start(std::string *error);
+
+    // 用固定参数集启动。paramSetsFile 为空时使用仓库内默认文件
+    // assets/param_sets_2026.h265；相对路径按仓库根目录解析（与调用时的工作目录无关），
+    // 绝对路径直接使用。
+    bool startWithParamSets(const std::string &paramSetsFile, std::string *error);
+
+    // 默认参数集文件的绝对路径（仓库内 assets/param_sets_2026.h265）
+    static std::string defaultParamSetsFile();
+
     void stop();
     bool running() const { return running_.load(); }
 
@@ -76,6 +86,7 @@ private:
         int64_t firstSeenMs{0};
     };
 
+    bool startImpl(bool useParamSets, const std::string &paramSetsFile, std::string *error);
     void rxLoop();
     void decodeLoop();
     void handlePacket(const uint8_t *data, std::size_t len);

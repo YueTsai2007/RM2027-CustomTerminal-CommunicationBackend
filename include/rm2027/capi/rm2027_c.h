@@ -145,7 +145,13 @@ int rm_video_sender_stats(rm_handle h, char *buf, int buflen);
 /* ---- 接收端（接收图片） ---- */
 rm_handle rm_video_receiver_new(const char *bind_host, uint16_t port);
 void      rm_video_receiver_free(rm_handle h);
+/* 正常启动（不使用固定参数集） */
 int       rm_video_receiver_start(rm_handle h);
+/* 用固定参数集启动。param_sets_file 传 NULL 或空串时使用仓库内默认文件
+ * assets/param_sets_2026.h265；相对路径按仓库根目录解析，绝对路径直接使用。 */
+int       rm_video_receiver_start_with_param_sets(rm_handle h, const char *param_sets_file);
+/* 默认参数集文件的绝对路径（线程局部缓冲，下次调用前有效） */
+const char *rm_default_param_sets_file(void);
 void      rm_video_receiver_stop(rm_handle h);
 int       rm_video_receiver_is_running(rm_handle h);   /* 1/0 */
 

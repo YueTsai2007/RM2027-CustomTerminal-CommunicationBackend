@@ -31,9 +31,9 @@ RoboMaster 2027 高校系列赛「自定义终端」通信协议的 C++ 实现�
 | 服务器 | **自带最小 MQTT 3.1.1 broker**（零第三方 MQTT 依赖）；下行发布、上行接收；按类型/按名字回调；可获知发送方 clientID；上下线通知 |
 | 客户端 | 基于 Paho MQTT C++；**自动重连**（指数退避 1s→5s）、断线后**重订阅**全部下行、`start()` 不阻塞、非阻塞发送（不等 PUBACK） |
 | 图传发送 | BGR 图像 → HEVC 编码 → 分片 → UDP；码率/GOP/B 帧/intra-refresh/MTU 可配；故障注入（丢包/重复/乱序） |
-| 图传接收 | UDP 重组 → 解码 → 最新帧槽位 + 统计；码流格式自动探测（h265/h264/jpeg）或手动固定；丢包后的恢复策略 |
+| 图传接收 | UDP 重组 → 解码 → 最新帧槽位 + 统计；码流格式自动探测（h265/h264/jpeg）或手动固定；丢包后的恢复策略；**固定参数集启动**（`assets/param_sets_2026.h265`，流里没带 VPS/SPS/PPS 时用） |
 | C++ 接口 | 3 个公开头文件，**不接触 protobuf / MQTT**；消息用 `std::unique_ptr<结构体>` 收发，类型安全 |
-| C 接口 | `librm2027c.so`，59 个导出函数；指令内容用 **JSON 字符串**过 C 边界，ctypes / C# / Rust 均可调用 |
+| C 接口 | `librm2027c.so`，61 个导出函数；指令内容用 **JSON 字符串**过 C 边界，ctypes / C# / Rust 均可调用 |
 | Python 接口 | `rm2027c.py`（ctypes）；消息用 `dict`（snake_case 键名）；图传帧用 **numpy** 直接进出 |
 | PyQt5 面板 | 服务器面板 + 客户端面板：逐条指令开关/频率/表单编辑/JSON 编辑/接收显示/批量操作/图传预览/主题跟随 |
 | 命令行工具 | `rm_server`、`rm_client`、`rm_video_tx`、`rm_video_rx`，以及示例 `rm_api_demo` |
@@ -225,8 +225,9 @@ cc my_app.c -Iinclude -Lbuild -lrm2027c -Wl,-rpath,$PWD/build -o my_app
 ```
 
 图传也有对应 C 函数（`rm_video_sender_*` / `rm_video_receiver_*`），用法见
-[docs/README-full.md](docs/README-full.md) 第 4 节。导出符号共 **59 个（38 个协议 + 21 个图传）**，
-其中雷达双线格式用 `rm_set_radar_wire_format()` / `rm_get_radar_wire_format()`。
+[docs/README-full.md](docs/README-full.md) 第 4 节。导出符号共 **61 个（38 个协议 + 23 个图传）**，
+其中雷达双线格式用 `rm_set_radar_wire_format()` / `rm_get_radar_wire_format()`，
+固定参数集用 `rm_video_receiver_start_with_param_sets()` / `rm_default_param_sets_file()`。
 
 ### 3. Python 接口
 
@@ -273,6 +274,49 @@ print(rx.stats)
 
 > 回调在 C++ 的工作线程里执行。做 Qt 界面时请用信号转到主线程，不要直接操作控件
 > （参考 [python/gui/bridge.py](python/gui/bridge.py)）。
+
+---
+
+## 图传固定参数集（VPS/SPS/PPS）
+
+2026/2027 引擎的图传流只在流启动那一刻发送一次 VPS/SPS/PPS，之后连每秒一次的 IDR 也不带。
+接收端如果是在流启动之后才打开（或者重启过），解码器拿不到参数集，就会一直报
+`PPS id out of range` / `Error parsing NAL unit`，状态里显示「等待关键帧」。
+
+仓库内 [assets/param_sets_2026.h265](assets/param_sets_2026.h265)（94 字节）是从一次完整的流启动里
+抓出来的参数集，只有 VPS(32) + SPS(33) + PPS(34) 三个 NAL，不含图像数据。接收端有两个启动接口：
+
+```cpp
+rm2027::VideoReceiver rx(opt);
+rx.start(&err);                                             // 正常启动
+rx.startWithParamSets("assets/param_sets_2026.h265", &err); // 指定参数集文件
+rx.startWithParamSets("", &err);                            // 留空：用默认文件
+```
+
+C 接口：
+
+```c
+rm_video_receiver_start(h);
+rm_video_receiver_start_with_param_sets(h, NULL);   /* NULL / 空串用默认文件 */
+const char *p = rm_default_param_sets_file();        /* 默认文件绝对路径 */
+```
+
+Python 接口：
+
+```python
+rx = rm.VideoReceiver(port=3334)
+rx.start()                                    # 正常启动
+rx.start_with_param_sets()                    # 用默认文件
+rx.start_with_param_sets("assets/param_sets_2026.h265")
+print(rm.default_param_sets_file())           # 默认文件绝对路径
+```
+
+路径规则：绝对路径直接使用；相对路径按**仓库根目录**解析（与运行目录无关）；
+空字符串使用默认文件。仓库根目录在构建时写入二进制，仓库被移动后运行时会从
+本模块所在目录向上找 `assets/` 兜底。文件缺失、为空或没有 VPS/SPS/PPS 时启动失败并给出原因。
+
+参数集与编码器配置绑定：分辨率或编码参数变化后需要重新抓取。
+PyQt5 面板的「图传」标签页有「使用固定参数集」勾选框和文件输入框，留空使用默认文件。
 
 ---
 
@@ -437,7 +481,7 @@ python3 python/run_client.py --lib /path/to/librm2027c.so
 | 接收显示 | 右侧表格显示每条指令的次数 + 最新内容，下方滚动日志 |
 | 批量操作 | 全部启用 / 全部停止 / 频率恢复官方默认 / 按名称过滤 |
 | 状态栏 | 收发计数、连接状态；服务器侧显示「客户端 N（已订阅 M）」 |
-| 图传标签页 | 服务器侧可读视频文件喂帧，客户端侧实时预览；端口/文件运行中禁用；解码格式可自动探测或手动固定；两侧预览可随时开关 |
+| 图传标签页 | 服务器侧可读视频文件喂帧，客户端侧实时预览；端口/文件运行中禁用；解码格式可自动探测或手动固定；可用「使用固定参数集」以固定参数集起解；两侧预览可随时开关 |
 
 > 联调建议：两个面板都开在本机（`127.0.0.1:3333`），先启动服务器面板，再启动客户端面板并填上
 > 与服务器相同的端口，即可在两边看到完整的收发过程；图传用同一对面板的「图传」标签页即可预览。

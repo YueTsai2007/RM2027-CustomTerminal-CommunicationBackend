@@ -674,6 +674,23 @@ class VideoReceivePanel(QGroupBox):
         self.state_label = QLabel("未接收")
         grid.addWidget(self.state_label, 0, 8)
         grid.setColumnStretch(8, 1)
+
+        grid.addWidget(QLabel("参数集文件"), 1, 0)
+        self.param_check = QCheckBox("使用固定参数集")
+        self.param_check.setToolTip("码流里没有 VPS/SPS/PPS 时（例如中途接入），"
+                                    "用事先捕获的固定参数集让解码器起解")
+        grid.addWidget(self.param_check, 1, 1)
+        self.param_edit = QLineEdit()
+        self.param_edit.setText(rm.default_param_sets_file())
+        self.param_edit.setPlaceholderText("留空使用 assets/param_sets_2026.h265")
+        self.param_edit.setToolTip("参数集文件路径：绝对路径直接使用；"
+                                   "相对路径按仓库根目录解析；留空使用默认文件")
+        grid.addWidget(self.param_edit, 1, 2, 1, 3)
+        self.param_browse = QPushButton("浏览…")
+        self.param_browse.clicked.connect(self._browse_param_sets)
+        grid.addWidget(self.param_browse, 1, 5)
+        self.param_check.toggled.connect(self._on_param_toggled)
+        self._on_param_toggled(False)
         outer.addLayout(grid)
 
         outer.addWidget(QLabel("接收预览（解码出来的画面）"))
@@ -735,6 +752,17 @@ class VideoReceivePanel(QGroupBox):
         except RuntimeError as e:
             self.state_label.setText("切换解码格式失败：%s" % e)
 
+    def _on_param_toggled(self, on: bool) -> None:
+        self.param_edit.setEnabled(on)
+        self.param_browse.setEnabled(on)
+
+    def _browse_param_sets(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择参数集文件", "",
+            "HEVC 参数集 (*.h265 *.hevc *.bin);;所有文件 (*)")
+        if path:
+            self.param_edit.setText(path)
+
     # -- 生命周期 --
     def toggle(self) -> None:
         if self._rx is not None:
@@ -747,7 +775,10 @@ class VideoReceivePanel(QGroupBox):
         try:
             self._rx = rm.VideoReceiver(self.bind_edit.text().strip() or "0.0.0.0",
                                         self.port_spin.value(), codec_mode=mode)
-            self._rx.start()
+            if self.param_check.isChecked():
+                self._rx.start_with_param_sets(self.param_edit.text().strip())
+            else:
+                self._rx.start()
         except (RuntimeError, MemoryError) as e:
             self.state_label.setText("启动失败：%s" % e)
             self._rx = None
@@ -757,6 +788,9 @@ class VideoReceivePanel(QGroupBox):
                                              else "（固定 %s）" % mode))
         self.bind_edit.setEnabled(False)
         self.port_spin.setEnabled(False)
+        self.param_check.setEnabled(False)
+        self.param_edit.setEnabled(False)
+        self.param_browse.setEnabled(False)
         self._shown = 0
         self._link.clear()
         self._link.enabled = self.preview_check.isChecked()
@@ -790,6 +824,8 @@ class VideoReceivePanel(QGroupBox):
         self.state_label.setText("未接收")
         self.bind_edit.setEnabled(True)
         self.port_spin.setEnabled(True)
+        self.param_check.setEnabled(True)
+        self._on_param_toggled(self.param_check.isChecked())
         self.preview.clear_image("（未开始）")
         self.preview_caption.setText("—")
         self.stats_label.setText("—")

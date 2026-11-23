@@ -583,6 +583,21 @@ int rm_video_receiver_start(rm_handle handle) {
     return 0;
 }
 
+int rm_video_receiver_start_with_param_sets(rm_handle handle, const char *paramSetsFile) {
+    auto *h = asReceiver(handle);
+    if (!h) return 1;
+    std::string err;
+    const std::string file = paramSetsFile ? paramSetsFile : "";
+    if (!h->videoReceiver->startWithParamSets(file, &err)) return fail(err);
+    return 0;
+}
+
+const char *rm_default_param_sets_file(void) {
+    thread_local std::string buf;
+    buf = VideoReceiver::defaultParamSetsFile();
+    return buf.c_str();
+}
+
 void rm_video_receiver_stop(rm_handle handle) {
     auto *h = static_cast<RmHandle *>(handle);
     if (h && h->videoReceiver) h->videoReceiver->stop();

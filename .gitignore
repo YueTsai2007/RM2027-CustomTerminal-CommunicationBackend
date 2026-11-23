@@ -19,6 +19,8 @@ tests/out/
 python/out/
 tests/media/
 *.h265
+# 仓库内固定参数集（只有 VPS/SPS/PPS，94 字节）需要入库
+!assets/param_sets_2026.h265
 *.ppm
 *.ppm.gz
 *.gray
