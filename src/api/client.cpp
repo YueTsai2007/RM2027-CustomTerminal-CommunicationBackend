@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "rm2027/api/detail/registry.h"
+#include "rm2027/api/messages.h"
 #include "rm2027/api/validate.h"
 #include "rm2027/common/log.h"
 #include "rm2027/protocol/codec.h"
@@ -80,7 +81,8 @@ private:
 
 struct Client::Impl : public mqtt::callback {
     Options opt;
-    std::unique_ptr<mqtt::async_client> client;
+    // 原子地读取连接实例，保证正在使用的实例在调用返回前仍然有效。
+    std::shared_ptr<mqtt::async_client> client;
     Dispatcher dispatcher;
 
     // 这些 atomic 的**写入**在正常路径里都持 mutex 再修改（保证 cv 不丢失唤醒）。
@@ -94,12 +96,21 @@ struct Client::Impl : public mqtt::callback {
     // delivery_complete 里做饱和减，避免「同步发送路径不计数」时下溢。
     std::atomic<std::int64_t> inflight{0};
 
+    std::mutex keyboardMutex;
+    mqtt::delivery_token_ptr keyboardPending;
     std::mutex mutex;                       // 保护 cv 谓词依赖的状态写
     std::condition_variable cv;
     std::thread connectThread;
 
     std::mutex connHandlerMutex;
     Client::ConnectionHandler connectionHandler;
+
+    std::shared_ptr<mqtt::async_client> createTransport() {
+        const std::string uri = "tcp://" + opt.host + ":" + std::to_string(opt.port);
+        auto transport = std::make_shared<mqtt::async_client>(uri, opt.clientId);
+        transport->set_callback(*this);
+        return transport;
+    }
 
     // ---- 连接线程：串行「连接 -> 订阅 -> 等断线 -> 重连」----
     void connectLoop() {
@@ -137,6 +148,17 @@ struct Client::Impl : public mqtt::callback {
     }
 
     bool tryConnectOnce() {
+        std::shared_ptr<mqtt::async_client> retired;
+        {
+            std::lock_guard<std::mutex> lock(keyboardMutex);
+            if (keyboardPending && !keyboardPending->is_complete()) {
+                // Paho 重连会保留尚未写入的发布命令。销毁旧连接可清除待发送的键鼠状态。
+                retired = std::atomic_exchange(&client, std::shared_ptr<mqtt::async_client>{});
+                keyboardPending.reset();
+            }
+        }
+        retired.reset();
+        if (!running.load()) return false;
         mqtt::connect_options conn;
         conn.set_clean_session(true);
         conn.set_keep_alive_interval(20);
@@ -144,9 +166,15 @@ struct Client::Impl : public mqtt::callback {
         conn.set_automatic_reconnect(false);   // 重连由 connectLoop 自己负责
         conn.set_max_inflight(200);            // 限制 QoS1 未确认消息堆积上限
         try {
+            auto transport = std::atomic_load(&client);
+            if (!transport) {
+                transport = createTransport();
+                std::atomic_store(&client, transport);
+            }
+            if (!running.load()) return false;
             RM_INFO("client", "正在连接 tcp://" << opt.host << ":" << opt.port
                                                   << " (clientId=" << opt.clientId << ")");
-            client->connect(conn)->wait_for(std::chrono::seconds(opt.connectTimeoutSec));
+            transport->connect(conn)->wait_for(std::chrono::seconds(opt.connectTimeoutSec));
             return true;
         } catch (const mqtt::exception &e) {
             RM_WARN("client", "connect 异常: " << e.what());
@@ -176,17 +204,19 @@ struct Client::Impl : public mqtt::callback {
 
     // ---- Paho 回调（绝不能阻塞）----
     void connected(const std::string &cause) override {
+        bool active;
         {
             std::lock_guard<std::mutex> lk(mutex);
-            connectedFlag.store(true);
+            active = running.load();
+            connectedFlag.store(active);
         }
-        if (!running.load()) {
-            // stop() 之后才到的迟到 CONNACK：连接线程已退出，没人会再订阅/使用它，
-            // 立即拆掉，避免 stop() 返回后留下一个「幽灵」活跃连接。
+        if (!active) {
             RM_WARN("client", "stop 后收到迟到 CONNACK，立即断开");
-            try {
-                client->disconnect()->wait_for(std::chrono::seconds(1));
-            } catch (const mqtt::exception &) {
+            if (const auto transport = std::atomic_load(&client)) {
+                try {
+                    transport->disconnect();
+                } catch (const mqtt::exception &) {
+                }
             }
             return;
         }
@@ -241,6 +271,7 @@ struct Client::Impl : public mqtt::callback {
 
     // 订阅：一直重试直到全订阅成功或断线/停止。订阅幂等，重复订阅无害。
     void subscribeAll() {
+        const auto transport = std::atomic_load(&client);
         const std::vector<std::string> topics =
             opt.subscribeAllDownlink ? downlinkNames() : dispatcher.names();
         if (topics.empty()) return;
@@ -250,7 +281,7 @@ struct Client::Impl : public mqtt::callback {
             for (const auto &t : topics) {
                 if (!running.load() || !connectedFlag.load()) return;
                 try {
-                    if (client->subscribe(t, 1)->wait_for(std::chrono::seconds(5))) ++ok;
+                    if (transport->subscribe(t, 1)->wait_for(std::chrono::seconds(5))) ++ok;
                     else RM_WARN("client", "订阅超时: " << t);
                 } catch (const mqtt::exception &e) {
                     RM_WARN("client", "订阅失败 " << t << ": " << e.what());
@@ -266,9 +297,10 @@ struct Client::Impl : public mqtt::callback {
     }
 
     bool subscribeOne(const std::string &topic) {
-        if (!client || !connectedFlag.load()) return false;
+        const auto transport = std::atomic_load(&client);
+        if (!transport || !connectedFlag.load()) return false;
         try {
-            return client->subscribe(topic, 1)->wait_for(std::chrono::seconds(5));
+            return transport->subscribe(topic, 1)->wait_for(std::chrono::seconds(5));
         } catch (const mqtt::exception &e) {
             RM_ERROR("client", "订阅失败 " << topic << ": " << e.what());
             return false;
@@ -292,13 +324,18 @@ Client::Client(Options opt)
     impl_->opt = std::move(opt);
 }
 
-Client::~Client() { stop(); }
+Client::~Client() {
+    stop();
+    std::atomic_store(&impl_->client, std::shared_ptr<mqtt::async_client>{});
+}
 
 bool Client::start(std::string *error) {
     (void)error;   // 不再用错误码表达「连不上」—— 连不上就一直后台重试
-    const std::string uri = "tcp://" + impl_->opt.host + ":" + std::to_string(impl_->opt.port);
-    impl_->client = std::make_unique<mqtt::async_client>(uri, impl_->opt.clientId);
-    impl_->client->set_callback(*impl_);
+    std::atomic_store(&impl_->client, impl_->createTransport());
+    {
+        std::lock_guard<std::mutex> lock(impl_->keyboardMutex);
+        impl_->keyboardPending.reset();
+    }
 
     {
         std::lock_guard<std::mutex> lk(impl_->mutex);
@@ -321,21 +358,22 @@ void Client::stop() {
     {
         std::lock_guard<std::mutex> lk(impl_->mutex);
         impl_->running.store(false);
+        impl_->connectedFlag.store(false);
     }
     impl_->cv.notify_all();
 
-    if (impl_->client) {
-        if (impl_->client->is_connected()) {
+    if (const auto transport = std::atomic_load(&impl_->client)) {
+        if (transport->is_connected()) {
             // 已连接：先尽力排空再断开（顺序不能反，否则 pending 消息直接没了）
             impl_->drainInflight(500);
             try {
-                impl_->client->disconnect()->wait_for(std::chrono::seconds(3));
+                transport->disconnect()->wait_for(std::chrono::seconds(3));
             } catch (const mqtt::exception &) {
             }
         } else {
             // 未连接：可能正在 connect 中，用 disconnect 取消在途连接
             try {
-                impl_->client->disconnect()->wait_for(std::chrono::seconds(1));
+                transport->disconnect()->wait_for(std::chrono::seconds(1));
             } catch (const mqtt::exception &) {
             }
         }
@@ -343,11 +381,10 @@ void Client::stop() {
 
     if (impl_->connectThread.joinable()) impl_->connectThread.join();
 
-    // 补充处理：迟到的 CONNACK 可能在这之后又让连接成立（connected() 里会因
-    // !running 立即断开，但这里再确认一次，保证 stop() 返回时没有活跃连接）。
-    if (impl_->client && impl_->client->is_connected()) {
+    // 再检查连接状态，以处理停止期间完成的连接。
+    if (const auto transport = std::atomic_load(&impl_->client); transport && transport->is_connected()) {
         try {
-            impl_->client->disconnect()->wait_for(std::chrono::seconds(3));
+            transport->disconnect()->wait_for(std::chrono::seconds(3));
         } catch (const mqtt::exception &) {
         }
     }
@@ -408,16 +445,12 @@ bool Client::send(const std::string &name, std::unique_ptr<Message> msg) {
         return false;
     }
 
-    // 同步/异步两种路径统一走 inflight 计数，delivery_complete 里饱和减，
-    // 这样「waitForPubAck=true」也不会让计数下溢。
+    const auto transport = std::atomic_load(&impl_->client);
+    if (!transport || !impl_->connectedFlag.load()) return false;
     impl_->inflight.fetch_add(1);
     try {
-        if (impl_->opt.waitForPubAck) {
-            impl_->client->publish(name, payload.data(), payload.size(), 1, false)
-                ->wait_for(std::chrono::seconds(5));
-        } else {
-            impl_->client->publish(name, payload.data(), payload.size(), 1, false);
-        }
+        const auto delivery = transport->publish(name, payload.data(), payload.size(), 1, false);
+        if (impl_->opt.waitForPubAck) delivery->wait_for(std::chrono::seconds(5));
     } catch (const mqtt::exception &e) {
         impl_->inflight.fetch_sub(1);
         RM_ERROR("client", "send: 发布失败 " << name << ": " << e.what());
@@ -427,6 +460,27 @@ bool Client::send(const std::string &name, std::unique_ptr<Message> msg) {
     if (impl_->opt.logMessages) {
         RM_INFO("client", "↑ " << name << " (" << payload.size() << " B) => " << toJson(*msg));
     }
+    return true;
+}
+
+bool Client::sendKeyboardMouse(const KeyboardMouseControl &message) {
+    std::unique_lock<std::mutex> lock(impl_->keyboardMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !impl_->running.load() || !impl_->connectedFlag.load()) return false;
+    const auto transport = std::atomic_load(&impl_->client);
+    if (!transport) return false;
+    if (impl_->keyboardPending && !impl_->keyboardPending->is_complete()) return false;
+    if (!validateMessage(message, nullptr)) return false;
+
+    const std::string payload = toBinary(message);
+    if (payload.empty()) return false;
+    try {
+        impl_->keyboardPending = transport->publish(
+            KeyboardMouseControl::kName, payload.data(), payload.size(), 0, false);
+    } catch (const mqtt::exception &e) {
+        RM_WARN("client", "键鼠状态发布失败: " << e.what());
+        return false;
+    }
+    impl_->sent.fetch_add(1);
     return true;
 }
 

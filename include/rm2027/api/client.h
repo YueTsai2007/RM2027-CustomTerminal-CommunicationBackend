@@ -21,6 +21,8 @@
 
 namespace rm2027 {
 
+struct KeyboardMouseControl;
+
 class Client {
 public:
     // 收到一条指令时回调；参数是移动进来的原生结构体，回调内拥有其所有权
@@ -76,6 +78,9 @@ public:
     bool send(std::unique_ptr<Message> msg);
     // 显式指定指令名；会校验与结构体类型一致
     bool send(const std::string &name, std::unique_ptr<Message> msg);
+
+    // 以 QoS 0 发布键鼠状态，最多保留一条待发送消息。返回值表示本地是否接受发布。
+    bool sendKeyboardMouse(const KeyboardMouseControl &message);
 
     template <typename T, typename = std::enable_if_t<std::is_base_of<Message, T>::value>>
     bool send(std::unique_ptr<T> msg) {
