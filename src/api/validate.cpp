@@ -16,6 +16,12 @@ std::string sizeError(const char *what, std::size_t got, std::size_t want) {
 } // namespace
 
 bool validateMessage(const Message &msg, std::string *error) {
+    if (const auto *m = dynamic_cast<const CommonCommand *>(&msg)) {
+        if (m->cmd_type < 1 || m->cmd_type > 6)
+            return fail(error, "CommonCommand.cmd_type 超出协议枚举范围");
+        if (m->cmd_type == 1 && m->param % 10 != 0)
+            return fail(error, "CommonCommand 类型 1 的参数必须为 10 的倍数");
+    }
     if (const auto *m = dynamic_cast<const CustomControl *>(&msg)) {
         if (m->data.size() > kCustomControlMaxBytes) {
             return fail(error, sizeError("CustomControl.data", m->data.size(),

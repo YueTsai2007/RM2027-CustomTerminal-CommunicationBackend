@@ -208,6 +208,8 @@ bool VideoReceiver::startImpl(bool useParamSets, const std::string &paramSetsFil
     // 1080p60 突发很大，接收缓冲开大，尽量不在本地丢弃
     int rcvbuf = 16 * 1024 * 1024;
     ::setsockopt(socket_, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    timeval timeout{0, 50000};
+    ::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -229,6 +231,7 @@ bool VideoReceiver::startImpl(bool useParamSets, const std::string &paramSetsFil
     }
 
     pending_.clear();
+    completedAt_.clear();
     lastAuSeen_ = false;
     needKeyframe_ = true;
     haveNext_ = false;
@@ -236,6 +239,7 @@ bool VideoReceiver::startImpl(bool useParamSets, const std::string &paramSetsFil
     {
         std::lock_guard<std::mutex> lk(auMutex_);
         auQueue_.clear();
+        resetQueued_ = false;
     }
     {
         std::lock_guard<std::mutex> lk(slotMutex_);
@@ -258,12 +262,15 @@ bool VideoReceiver::startImpl(bool useParamSets, const std::string &paramSetsFil
 
 void VideoReceiver::stop() {
     if (!running_.exchange(false)) return;
-    draining_ = true;   // 让解码线程把缓存帧冲刷出来
-    auCv_.notify_all();
     if (socket_ >= 0) {
         ::shutdown(socket_, SHUT_RDWR);
     }
     if (rxThread_.joinable()) rxThread_.join();
+    {
+        std::lock_guard<std::mutex> lk(auMutex_);
+        draining_ = true;
+    }
+    auCv_.notify_all();
     if (decodeThread_.joinable()) decodeThread_.join();
     if (socket_ >= 0) {
         ::close(socket_);
@@ -277,6 +284,10 @@ void VideoReceiver::stop() {
 
 // --------------------------------------------------------------------- 组帧
 void VideoReceiver::sweepStale(int64_t now) {
+    for (auto it = completedAt_.begin(); it != completedAt_.end();) {
+        if (now - it->second > opt_.frameTimeoutMs) it = completedAt_.erase(it);
+        else ++it;
+    }
     for (auto it = pending_.begin(); it != pending_.end();) {
         if (now - it->second.firstSeenMs > opt_.frameTimeoutMs) {
             framesIncomplete_.fetch_add(1);
@@ -287,40 +298,30 @@ void VideoReceiver::sweepStale(int64_t now) {
     }
     // 同时在组的帧太多 -> 丢弃最旧的
     while (pending_.size() > opt_.maxPendingFrames) {
-        auto it = pending_.begin();
+        auto it = std::min_element(pending_.begin(), pending_.end(), [](const auto &a, const auto &b) {
+            return a.second.firstSeenMs < b.second.firstSeenMs;
+        });
         framesAbandoned_.fetch_add(1);
         pending_.erase(it);
     }
 }
 
 void VideoReceiver::enqueueAu(uint16_t frameNumber, std::string au) {
-    bool overflow = false;
     {
         std::lock_guard<std::mutex> lk(auMutex_);
         if (auQueue_.size() >= opt_.auQueueDepth) {
             // 队满：整队丢弃并等下一个关键帧（丢弃 delta 帧会破坏参考链）
             auQueue_.clear();
-            overflow = true;
+            resetQueued_ = true;
         }
         auQueue_.emplace_back(frameNumber, std::move(au));
         ++auSeq_;
-    }
-    if (overflow) {
-        std::lock_guard<std::mutex> lk(decoderMutex_);
-        if (decoder_) {
-            decoder_->close(); // 下次遇到 IDR 会自动重开
-            decoderResets_.fetch_add(1);
-            needKeyframe_ = true;
-            lastAuSeen_ = false;
-        }
-        keyframeWaits_.fetch_add(1);
-        waitingKeyframe_.store(true);
     }
     auCv_.notify_one();
 }
 
 void VideoReceiver::handlePacket(const uint8_t *data, std::size_t len) {
-    if (len < kUdpVideoHeaderSize) {
+    if (len <= kUdpVideoHeaderSize || len > 1400) {
         badPackets_.fetch_add(1);
         return;
     }
@@ -336,6 +337,11 @@ void VideoReceiver::handlePacket(const uint8_t *data, std::size_t len) {
 
     const int64_t now = nowMs();
     sweepStale(now);
+    // 已完成帧的迟到分片不能重新组帧，特别是只有一个分片的帧。
+    if (completedAt_.count(h.frameNumber)) {
+        duplicateFragments_.fetch_add(1);
+        return;
+    }
 
     auto it = pending_.find(h.frameNumber);
     if (it == pending_.end()) {
@@ -343,6 +349,11 @@ void VideoReceiver::handlePacket(const uint8_t *data, std::size_t len) {
         pf.expected = h.frameTotalBytes;
         pf.firstSeenMs = now;
         it = pending_.emplace(h.frameNumber, std::move(pf)).first;
+        if (pending_.size() > opt_.maxPendingFrames) {
+            sweepStale(now);
+            it = pending_.find(h.frameNumber);
+            if (it == pending_.end()) return;
+        }
         if (!haveNext_) {
             haveNext_ = true;
             nextFrame_ = h.frameNumber;
@@ -362,6 +373,12 @@ void VideoReceiver::handlePacket(const uint8_t *data, std::size_t len) {
         return;
     }
     f.got += payloadLen;
+    if (f.got > f.expected || (f.got == f.expected &&
+        size_t(f.fragments.rbegin()->first - f.fragments.begin()->first) + 1 != f.fragments.size())) {
+        badPackets_.fetch_add(1);
+        pending_.erase(it);
+        return;
+    }
 
     if (f.got == f.expected) {
         // 按 fragmentIndex 顺序拼接（不假设分片大小）
@@ -377,6 +394,7 @@ void VideoReceiver::handlePacket(const uint8_t *data, std::size_t len) {
         lastCompletedFrame_ = h.frameNumber;
         haveLastCompleted_ = true;
         const uint16_t doneFrame = h.frameNumber;
+        completedAt_[doneFrame] = now;
         pending_.erase(it);
         enqueueAu(doneFrame, std::move(au));
     }
@@ -391,6 +409,7 @@ void VideoReceiver::rxLoop() {
         } else if (n < 0 && (errno == EINTR)) {
             continue;
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            sweepStale(nowMs());
             continue;
         } else {
             if (running_.load()) RM_WARN("video-rx", "recv 失败: " << std::strerror(errno));
@@ -419,19 +438,15 @@ void VideoReceiver::storeFrame(const std::vector<uint8_t> &bgr, int w, int h, ui
 }
 
 void VideoReceiver::decodeLoop() {
-    while (running_.load()) {
+    for (;;) {
+        bool reset = false;
         std::string au;
         uint16_t auFrameNo = 0;
         {
             std::unique_lock<std::mutex> lk(auMutex_);
-            auCv_.wait_for(lk, std::chrono::milliseconds(100),
-                           [this] { return !auQueue_.empty() || !running_.load(); });
-            if (!running_.load()) break;
+            auCv_.wait(lk, [this] { return !auQueue_.empty() || draining_.load(); });
             if (auQueue_.empty()) {
-                // 队列空：若正在停止，冲刷解码器把 B 帧重排序缓存的尾部帧取出来
-                if (!draining_) continue;
-            }
-            if (auQueue_.empty()) {
+                lk.unlock();
                 std::lock_guard<std::mutex> dl(decoderMutex_);
                 if (!decoder_->isOpen()) break;
                 std::string ferr;
@@ -443,13 +458,33 @@ void VideoReceiver::decodeLoop() {
                                           decoder_->frameData() +
                                               static_cast<std::size_t>(decoder_->frameStride()) * fh);
                 storeFrame(copy, fw, fh, 0, decoder_->frameIsKeyframe());
+                if (handler_) {
+                    VideoFrame frame{};
+                    frame.data = copy.data();
+                    frame.width = fw;
+                    frame.height = fh;
+                    frame.stride = decoder_->frameStride();
+                    frame.keyframe = decoder_->frameIsKeyframe();
+                    handler_(frame);
+                }
                 continue;
             }
+            reset = resetQueued_;
+            resetQueued_ = false;
             auFrameNo = auQueue_.front().first;
             au = std::move(auQueue_.front().second);
             auQueue_.pop_front();
         }
         const uint64_t auNo = auFrameNo;
+        if (reset) {
+            std::lock_guard<std::mutex> lock(decoderMutex_);
+            decoder_->close();
+            decoderResets_.fetch_add(1);
+            needKeyframe_ = true;
+            lastAuSeen_ = false;
+            keyframeWaits_.fetch_add(1);
+            waitingKeyframe_.store(true);
+        }
 
         // ---- 帧号连续性检查 ----
         if (lastAuSeen_) {

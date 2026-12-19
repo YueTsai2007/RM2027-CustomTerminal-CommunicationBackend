@@ -25,6 +25,8 @@ class Client {
 public:
     // 收到一条指令时回调；参数是移动进来的原生结构体，回调内拥有其所有权
     using Handler = std::function<void(std::unique_ptr<Message>)>;
+    // 原始 protobuf 载荷仅在回调期间有效；回调在 MQTT 线程执行，需快速返回。
+    using RawHandler = std::function<void(const std::string &topic, const std::string &payload)>;
 
     struct Options {
         std::string host{"127.0.0.1"};   // 官方：192.168.12.1
@@ -48,6 +50,7 @@ public:
         // 对机器人控制这种高频指令，阻塞等待 PUBACK 会让调用方（比如 GUI 主线程）
         // 被卡住，进而连接收显示都跟着停 —— 所以默认非阻塞。
         bool waitForPubAck{false};
+        bool gimbalOperator{false}; // §1.3.1 云台手地图标记间隔 0.5 秒，其他情况按 3 秒限制
     };
 
     // 连接状态变化回调（在 Paho 回调线程里触发，别在里面阻塞）
@@ -94,8 +97,12 @@ public:
         });
     }
 
-    // 所有收到的指令都会额外触发（在专属回调之后）。可用于日志/保存/测试。
+    // 没有专属回调时使用的后备回调。
     void onAny(Handler cb);
+
+    // 对每条成功解码的已知消息，在原生结构体回调之前触发，保留字段存在性。
+    // 仅注册此回调时应启用 subscribeAllDownlink 或显式绑定所需 topic。
+    void onRaw(RawHandler cb);
 
     // ------------------------------------------------------------------
     // 运行控制

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+import socket
+import struct
 import time
 
 import numpy as np
@@ -51,6 +53,17 @@ def main():
     check(rx.codec_mode == "auto", "默认解码格式模式 = auto（探针自动）")
     check(rx.start() is rx, "接收端启动")
     check(rx.running, "接收端 running")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        for frame, index in [(65534, 0), (65534, 2), (65535, 0)]:
+            udp.sendto(struct.pack(">HHI", frame, index, 2) + b"x", ("127.0.0.1", PORT))
+        packet = struct.pack(">HHI", 65533, 0, 1) + b"x"
+        for _ in range(2):
+            udp.sendto(packet, ("127.0.0.1", PORT))
+    time.sleep(0.55)
+    check(rx.stats.bad_packets >= 1, "拒绝分片序号不连续的帧")
+    check(rx.stats.frames_incomplete >= 1, "断流后仍清理超时帧")
+    check(rx.stats.frames_complete == 1 and rx.stats.duplicate_fragments == 1,
+          "已完成帧的副本不重复解码")
 
     tx = rm.VideoSender("127.0.0.1", PORT, width=W, height=H, fps=FPS,
                         bitrate_kbps=2000, gop_size=15)

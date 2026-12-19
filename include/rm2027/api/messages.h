@@ -25,6 +25,8 @@ struct KeyboardMouseControl : Message {
     bool right_button_down{};
     uint32_t keyboard_value{};
     bool mid_button_down{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -33,6 +35,8 @@ struct KeyboardMouseControl : Message {
 struct CustomControl : Message {
     static constexpr const char *kName = "CustomControl";
     std::string data{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -50,6 +54,8 @@ struct GameStatus : Message {
     bool is_paused{};
     uint32_t game_result{};
     uint32_t end_reason{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -73,6 +79,8 @@ struct GlobalUnitStatus : Message {
     uint32_t total_damage_enemy{};
     uint32_t total_CP_ally{};
     uint32_t total_CP_enemy{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -84,6 +92,8 @@ struct GlobalLogisticsStatus : Message {
     uint64_t total_economy_obtained{};
     uint32_t tech_level{};
     uint32_t encryption_level{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -93,6 +103,8 @@ struct GlobalSpecialMechanism : Message {
     static constexpr const char *kName = "GlobalSpecialMechanism";
     std::vector<uint32_t> mechanism_id{};
     std::vector<int32_t> mechanism_time_sec{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -102,6 +114,8 @@ struct Event : Message {
     static constexpr const char *kName = "Event";
     int32_t event_id{};
     std::string param{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -119,6 +133,8 @@ struct RobotInjuryStat : Message {
     uint32_t penalty_damage{};
     uint32_t server_kill_damage{};
     uint32_t killer_id{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -132,6 +148,8 @@ struct RobotRespawnStatus : Message {
     bool can_free_respawn{};
     uint32_t gold_cost_for_respawn{};
     bool can_pay_for_respawn{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -153,6 +171,8 @@ struct RobotStaticStatus : Message {
     uint32_t max_power{};
     uint32_t max_buffer_energy{};
     uint32_t max_chassis_energy{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -173,6 +193,8 @@ struct RobotDynamicStatus : Message {
     uint32_t out_of_combat_countdown{};
     bool can_remote_heal{};
     bool can_remote_ammo{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -191,6 +213,8 @@ struct RobotModuleStatus : Message {
     uint32_t capacitor{};
     uint32_t main_controller{};
     uint32_t modular_42mm{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -203,6 +227,8 @@ struct RobotPosition : Message {
     float z{};
     float yaw{};
     uint32_t robot_id{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -215,6 +241,8 @@ struct Buff : Message {
     int32_t buff_level{};
     uint32_t buff_max_time{};
     uint32_t buff_left_time{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -225,6 +253,8 @@ struct PenaltyInfo : Message {
     uint32_t penalty_type{};
     uint32_t penalty_effect_sec{};
     uint32_t total_penalty_num{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -238,6 +268,8 @@ struct RobotPathPlanInfo : Message {
     std::vector<int32_t> offset_x{};
     std::vector<int32_t> offset_y{};
     uint32_t sender_id{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -253,6 +285,8 @@ struct MapClickInfo : Message {
     uint32_t type{};
     float map_x{};
     float map_y{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -268,6 +302,8 @@ struct MapClickCmd : Message {
     uint32_t type{};
     float map_x{};
     float map_y{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -280,9 +316,13 @@ struct RadarInfoToClient : Message {
         uint32_t target_pos_x{};
         uint32_t target_pos_y{};
         uint32_t is_high_light{};
+        // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+        uint64_t absentFields{};
     };
 
     std::vector<RadarSingleRobotInfo> radar_single_robot_info{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -291,6 +331,8 @@ struct RadarInfoToClient : Message {
 struct CustomByteBlock : Message {
     static constexpr const char *kName = "CustomByteBlock";
     std::string data{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -300,6 +342,8 @@ struct AssemblyCommand : Message {
     static constexpr const char *kName = "AssemblyCommand";
     uint32_t operation{};
     uint32_t difficulty{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -315,6 +359,8 @@ struct TechCoreMotionStateSync : Message {
     uint32_t enemy_core_status{};
     uint32_t remain_time_all{};
     uint32_t remain_time_step{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -325,6 +371,8 @@ struct RobotPerformanceSelectionCommand : Message {
     uint32_t shooter{};
     uint32_t chassis{};
     uint32_t sentry_control{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -335,6 +383,8 @@ struct RobotPerformanceSelectionSync : Message {
     uint32_t shooter{};
     uint32_t chassis{};
     uint32_t sentry_control{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -344,6 +394,8 @@ struct CommonCommand : Message {
     static constexpr const char *kName = "CommonCommand";
     uint32_t cmd_type{};
     uint32_t param{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -352,6 +404,8 @@ struct CommonCommand : Message {
 struct RuneActivateCommand : Message {
     static constexpr const char *kName = "RuneActivateCommand";
     uint32_t activate{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -362,6 +416,8 @@ struct RuneStatusSync : Message {
     uint32_t rune_status{};
     uint32_t activated_arms{};
     float average_rings{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -372,6 +428,8 @@ struct SentryStatusSync : Message {
     uint32_t posture_id{};
     bool is_weakened{};
     bool is_powered{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -382,6 +440,8 @@ struct DartCommand : Message {
     uint32_t target_id{};
     bool open{};
     bool launch_confirm{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -391,6 +451,8 @@ struct DartSelectTargetStatusSync : Message {
     static constexpr const char *kName = "DartSelectTargetStatusSync";
     uint32_t target_id{};
     uint32_t open{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -399,6 +461,8 @@ struct DartSelectTargetStatusSync : Message {
 struct SentryCtrlCommand : Message {
     static constexpr const char *kName = "SentryCtrlCommand";
     uint32_t command_id{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };
@@ -408,6 +472,8 @@ struct SentryCtrlResult : Message {
     static constexpr const char *kName = "SentryCtrlResult";
     uint32_t command_id{};
     uint32_t result_code{};
+    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。
+    uint64_t absentFields{};
 
     const char *name() const override { return kName; }
 };

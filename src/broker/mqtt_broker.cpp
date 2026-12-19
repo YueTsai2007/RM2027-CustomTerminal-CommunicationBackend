@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
+#include <set>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -107,6 +109,8 @@ struct MqttBroker::Impl {
     int listenFd{-1};
     std::atomic<bool> running{false};
     std::thread acceptThread;
+    std::set<int> activeSockets;
+    std::condition_variable workersDone;
     std::thread reaperThread;
 
     std::mutex mutex; // 保护 sessions / retained
@@ -513,8 +517,11 @@ struct MqttBroker::Impl {
 
         s->closed.store(true);
         if (connected) removeSession(clientId, fd);
-        ::close(fd);
         RM_INFO("broker", "连接关闭: " << clientId);
+        std::unique_lock<std::mutex> lock(mutex);
+        ::close(fd);
+        activeSockets.erase(fd);
+        std::notify_all_at_thread_exit(workersDone, std::move(lock));
     }
 
     void acceptLoop() {
@@ -538,6 +545,9 @@ struct MqttBroker::Impl {
             ::inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip));
             const std::string peer = std::string(ip) + ":" + std::to_string(ntohs(addr.sin_port));
             RM_DEBUG("broker", "新 TCP 连接: " << peer);
+            // 包括尚未完成 MQTT 握手的连接。
+            std::lock_guard<std::mutex> lock(mutex);
+            activeSockets.insert(fd);
             std::thread(&Impl::serveClient, this, fd, peer).detach();
         }
     }
@@ -617,21 +627,15 @@ void MqttBroker::stop() {
     if (impl_->listenFd >= 0) {
         ::shutdown(impl_->listenFd, SHUT_RDWR);
         ::close(impl_->listenFd);
-        impl_->listenFd = -1;
     }
     if (impl_->acceptThread.joinable()) impl_->acceptThread.join();
+    impl_->listenFd = -1;
     if (impl_->reaperThread.joinable()) impl_->reaperThread.join();
 
-    std::vector<std::shared_ptr<Session>> all;
-    {
-        std::lock_guard<std::mutex> lk(impl_->mutex);
-        for (auto &kv : impl_->sessions) all.push_back(kv.second);
-        impl_->sessions.clear();
-    }
-    for (auto &s : all) {
-        s->closed.store(true);
-        ::shutdown(s->fd, SHUT_RDWR);
-    }
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    impl_->sessions.clear();
+    for (int fd : impl_->activeSockets) ::shutdown(fd, SHUT_RDWR);
+    impl_->workersDone.wait(lock, [this] { return impl_->activeSockets.empty(); });
 }
 
 void MqttBroker::publish(const MqttMessage &msg) { impl_->deliver(msg, std::string()); }

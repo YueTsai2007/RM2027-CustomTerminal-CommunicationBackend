@@ -10,7 +10,7 @@ OUT="$ROOT/tests/out"; mkdir -p "$OUT"
 PORT="${1:-14300}"
 DUR=3
 
-rm -f "$OUT/vid_"*.ppm "$OUT/vid_"*.out "$OUT/vid_"*.err
+OUT="$(mktemp -d "$OUT/video.XXXXXXXX")" || exit 1
 
 echo "=== UDP 图传验证（端口 $PORT）==="
 # 官方 2027 V1.0.0 §2 明文规定 8 字节包头为大端，本实现只支持大端（无开关）。

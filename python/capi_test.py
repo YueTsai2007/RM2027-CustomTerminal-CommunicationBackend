@@ -83,7 +83,7 @@ def main():
         check(srv.topic_subscriber_count(_topic) >= 1, "服务器检测到 %s 已订阅" % _topic)
 
     srv.send("GameStatus", {"current_round": 1, "total_rounds": 3, "current_stage": 4,
-                            "red_score": 123, "game_result": 255})
+                            "red_score": 123, "blue_score": 0, "is_paused": False, "game_result": 255})
     srv.send("RuneStatusSync", {"rune_status": 2, "activated_arms": 3, "average_rings": 4.5})
     srv.send("RobotModuleStatus", {"power_manager": 1, "main_controller": 2,
                                    "modular_42mm": 1,
@@ -110,6 +110,9 @@ def main():
     print("== 字段名与取值 ==")
     check(got["GameStatus"]["red_score"] == 123, "GameStatus.red_score = 123（snake_case）")
     check(got["GameStatus"]["game_result"] == 255, "game_result = 255")
+    check(got["GameStatus"].get("blue_score") == 0, "显式零值保留")
+    check(got["GameStatus"].get("is_paused") is False, "显式 false 保留")
+    check("stage_elapsed_sec" not in got["GameStatus"], "未提供的字段保持缺失")
     check(abs(got["RuneStatusSync"]["average_rings"] - 4.5) < 1e-6, "float 字段 average_rings = 4.5")
     check(got["RobotModuleStatus"]["modular_42mm"] == 1, "2027 新字段 modular_42mm（仅重装，0/1）")
     check("laser_detection_module" not in got["RobotModuleStatus"],
@@ -137,6 +140,11 @@ def main():
           % (ROBOT_ID_7B, rid_roundtrip.hex()))
 
     print("== 协议约束校验（只在发送路径生效）==")
+    expect_reject("非法命令枚举", lambda: cli.send("CommonCommand", {"cmd_type": 1600}), "cmd_type")
+    expect_reject("非法数量", lambda: cli.send("CommonCommand", {"cmd_type": 1, "param": 11}), "倍数")
+    expect_reject("下行消息不能由客户端发送", lambda: cli.send("GameStatus", {}), "GameStatus")
+    expect_reject("上行消息不能由服务器发送", lambda: srv.send("CommonCommand", {"cmd_type": 3}), "CommonCommand")
+    expect_reject("地图标记间隔", lambda: cli.send("MapClickCmd", {"robot_id": ROBOT_ID_7B}), "MapClickCmd")
     # a) CustomControl.data 上限 60 字节：61 字节必须被拒绝
     cc61 = base64.b64encode(b"\x3d" * 61).decode("ascii")
     expect_reject("CustomControl.data 61 字节",
@@ -179,6 +187,8 @@ def main():
     print()
     print("统计: 服务器 收%d 发%d | 客户端 收%d 发%d" % (srv.received, srv.sent,
                                                        cli.received, cli.sent))
+    cli.stop()
+    check(not cli.connected, "主动停止清除连接状态")
     cli.close()
     srv.close()
 

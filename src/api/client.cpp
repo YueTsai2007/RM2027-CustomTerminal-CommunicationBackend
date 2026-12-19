@@ -90,6 +90,8 @@ struct Client::Impl : public mqtt::callback {
     std::atomic<bool> subscribedOnce{false};
     std::atomic<std::size_t> received{0};
     std::atomic<std::size_t> sent{0};
+    std::mutex publishMutex;
+    std::map<std::string, std::chrono::steady_clock::time_point> nextPublish;
     // 已入队、还没收到 PUBACK 的 QoS1 消息数。用带符号类型，
     // delivery_complete 里做饱和减，避免「同步发送路径不计数」时下溢。
     std::atomic<std::int64_t> inflight{0};
@@ -100,6 +102,8 @@ struct Client::Impl : public mqtt::callback {
 
     std::mutex connHandlerMutex;
     Client::ConnectionHandler connectionHandler;
+    std::mutex rawHandlerMutex;
+    Client::RawHandler rawHandler;
 
     // ---- 连接线程：串行「连接 -> 订阅 -> 等断线 -> 重连」----
     void connectLoop() {
@@ -120,9 +124,10 @@ struct Client::Impl : public mqtt::callback {
             }
             if (!running.load()) return;
 
-            subscribeAll();
+            if (!subscribeAll()) continue;
             {
                 std::lock_guard<std::mutex> lk(mutex);
+                if (!running.load() || !connectedFlag.load()) continue;
                 subscribedOnce.store(true);
             }
             cv.notify_all();
@@ -146,8 +151,7 @@ struct Client::Impl : public mqtt::callback {
         try {
             RM_INFO("client", "正在连接 tcp://" << opt.host << ":" << opt.port
                                                   << " (clientId=" << opt.clientId << ")");
-            client->connect(conn)->wait_for(std::chrono::seconds(opt.connectTimeoutSec));
-            return true;
+            return client->connect(conn)->wait_for(std::chrono::seconds(opt.connectTimeoutSec));
         } catch (const mqtt::exception &e) {
             RM_WARN("client", "connect 异常: " << e.what());
             return false;
@@ -178,14 +182,14 @@ struct Client::Impl : public mqtt::callback {
     void connected(const std::string &cause) override {
         {
             std::lock_guard<std::mutex> lk(mutex);
-            connectedFlag.store(true);
+            connectedFlag.store(running.load());
         }
         if (!running.load()) {
             // stop() 之后才到的迟到 CONNACK：连接线程已退出，没人会再订阅/使用它，
             // 立即拆掉，避免 stop() 返回后留下一个「幽灵」活跃连接。
             RM_WARN("client", "stop 后收到迟到 CONNACK，立即断开");
             try {
-                client->disconnect()->wait_for(std::chrono::seconds(1));
+                client->disconnect();
             } catch (const mqtt::exception &) {
             }
             return;
@@ -198,6 +202,7 @@ struct Client::Impl : public mqtt::callback {
         {
             std::lock_guard<std::mutex> lk(mutex);
             connectedFlag.store(false);
+            subscribedOnce.store(false);
         }
         RM_WARN("client", "连接断开: " << (cause.empty() ? "-" : cause) << "，准备重连");
         cv.notify_all();
@@ -224,6 +229,12 @@ struct Client::Impl : public mqtt::callback {
             RM_WARN("client", "解码失败 " << topic << ": " << err);
             return;
         }
+        Client::RawHandler raw;
+        {
+            std::lock_guard<std::mutex> lock(rawHandlerMutex);
+            raw = rawHandler;
+        }
+        if (raw) raw(topic, payload);
         if (opt.logMessages) {
             RM_INFO("client", "↓ " << topic << " (" << payload.size() << " B)");
         }
@@ -240,15 +251,15 @@ struct Client::Impl : public mqtt::callback {
     }
 
     // 订阅：一直重试直到全订阅成功或断线/停止。订阅幂等，重复订阅无害。
-    void subscribeAll() {
+    bool subscribeAll() {
         const std::vector<std::string> topics =
             opt.subscribeAllDownlink ? downlinkNames() : dispatcher.names();
-        if (topics.empty()) return;
+        if (topics.empty()) return true;
 
         while (running.load() && connectedFlag.load()) {
             std::size_t ok = 0;
             for (const auto &t : topics) {
-                if (!running.load() || !connectedFlag.load()) return;
+                if (!running.load() || !connectedFlag.load()) return false;
                 try {
                     if (client->subscribe(t, 1)->wait_for(std::chrono::seconds(5))) ++ok;
                     else RM_WARN("client", "订阅超时: " << t);
@@ -258,11 +269,12 @@ struct Client::Impl : public mqtt::callback {
             }
             if (ok == topics.size()) {
                 RM_INFO("client", "订阅完成: " << ok << "/" << topics.size() << " 条下行指令");
-                return;
+                return true;
             }
             RM_WARN("client", "订阅不完整 " << ok << "/" << topics.size() << "，稍后重试");
-            if (waitRunning(500)) return;
+            if (waitRunning(500)) break;
         }
+        return false;
     }
 
     bool subscribeOne(const std::string &topic) {
@@ -292,9 +304,16 @@ Client::Client(Options opt)
     impl_->opt = std::move(opt);
 }
 
-Client::~Client() { stop(); }
+Client::~Client() {
+    stop();
+    impl_->client.reset();
+}
 
 bool Client::start(std::string *error) {
+    if (impl_->running.load()) return true;
+    if (impl_->connectThread.joinable()) stop();
+    impl_->client.reset();
+    impl_->inflight.store(0);
     (void)error;   // 不再用错误码表达「连不上」—— 连不上就一直后台重试
     const std::string uri = "tcp://" + impl_->opt.host + ":" + std::to_string(impl_->opt.port);
     impl_->client = std::make_unique<mqtt::async_client>(uri, impl_->opt.clientId);
@@ -321,6 +340,8 @@ void Client::stop() {
     {
         std::lock_guard<std::mutex> lk(impl_->mutex);
         impl_->running.store(false);
+        impl_->connectedFlag.store(false);
+        impl_->subscribedOnce.store(false);
     }
     impl_->cv.notify_all();
 
@@ -393,6 +414,7 @@ bool Client::send(const std::string &name, std::unique_ptr<Message> msg) {
         RM_ERROR("client", "send: 未知指令 " << name);
         return false;
     }
+    if (desc->direction != Direction::ClientToServer) return false;
     if (!impl_->connectedFlag.load()) {
         RM_WARN("client", "send: 未连接，丢弃 " << name << "（后台仍在重连）");
         return false;
@@ -410,16 +432,30 @@ bool Client::send(const std::string &name, std::unique_ptr<Message> msg) {
 
     // 同步/异步两种路径统一走 inflight 计数，delivery_complete 里饱和减，
     // 这样「waitForPubAck=true」也不会让计数下溢。
+    std::unique_lock<std::mutex> lock(impl_->publishMutex);
+    const auto now = std::chrono::steady_clock::now();
+    auto &next = impl_->nextPublish[name];
+    if (now < next) {
+        RM_WARN("client", "指令超过发送频率限制: " << name);
+        return false;
+    }
     impl_->inflight.fetch_add(1);
     try {
+        auto token = impl_->client->publish(name, payload.data(), payload.size(), 1, false);
+        if (name == "MapClickCmd")
+            next = now + std::chrono::milliseconds(impl_->opt.gimbalOperator ? 500 : 3000);
+        else if (desc->max_hz > 0)
+            next = now + std::chrono::ceil<std::chrono::nanoseconds>(
+                std::chrono::duration<double>(1.0 / desc->max_hz));
+        lock.unlock();
         if (impl_->opt.waitForPubAck) {
-            impl_->client->publish(name, payload.data(), payload.size(), 1, false)
-                ->wait_for(std::chrono::seconds(5));
-        } else {
-            impl_->client->publish(name, payload.data(), payload.size(), 1, false);
+            if (!token->wait_for(std::chrono::seconds(5))) {
+                RM_WARN("client", "等待发布确认超时，结果未知: " << name);
+                return false;
+            }
         }
     } catch (const mqtt::exception &e) {
-        impl_->inflight.fetch_sub(1);
+        if (lock.owns_lock()) impl_->inflight.fetch_sub(1);
         RM_ERROR("client", "send: 发布失败 " << name << ": " << e.what());
         return false;
     }
@@ -443,6 +479,11 @@ void Client::on(const std::string &name, Handler cb) {
 }
 
 void Client::onAny(Handler cb) { impl_->dispatcher.setAny(std::move(cb)); }
+
+void Client::onRaw(RawHandler cb) {
+    std::lock_guard<std::mutex> lock(impl_->rawHandlerMutex);
+    impl_->rawHandler = std::move(cb);
+}
 
 void Client::waitFor(std::chrono::milliseconds d) {
     impl_->waitPredicate([this] { return !impl_->running.load(); },

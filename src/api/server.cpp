@@ -159,6 +159,7 @@ bool Server::send(const std::string &name, std::unique_ptr<Message> msg) {
         return false;
     }
     std::string payload;
+    if (desc->direction != Direction::ServerToClient) return false;
     if (!desc->encode(*msg, &payload)) {
         RM_ERROR("server", "send: 序列化失败 " << name);
         return false;

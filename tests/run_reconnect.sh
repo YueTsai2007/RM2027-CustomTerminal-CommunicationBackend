@@ -3,9 +3,4 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-pkill -x rm_server 2>/dev/null || true
-sleep 0.3
-timeout 60 python3 "$ROOT/python/reconnect_test.py" 2>/dev/null
-RC=$?
-pkill -x rm_server 2>/dev/null || true
-exit $RC
+timeout 60 python3 "$ROOT/python/reconnect_test.py"

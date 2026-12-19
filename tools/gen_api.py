@@ -59,6 +59,8 @@ def emit_struct(name, fields, indent="", top_level=True):
             out += emit_struct(f["type"], f["fields"], indent + "    ", top_level=False)
             out.append("")
         out.append(f"{indent}    {cpp_type(f)} {f['name']}{{}};")
+    out.append(f"{indent}    // 解码时记录缺失字段，保留显式零值；新建消息保持原有赋值方式。")
+    out.append(f"{indent}    uint64_t absentFields{{}};")
     if top_level:
         out.append("")
         out.append(f"{indent}    const char *name() const override {{ return kName; }}")
@@ -84,7 +86,7 @@ def proto_setter(p, n, f):
         if f.get("repeated"):
             return [f"    for (const auto &e : n.{name}) {{",
                     f"        auto *x = p->add_{a}();",
-                    *[f"        x->set_{acc(g['name'])}(e.{g['name']});" for g in f["fields"]],
+                    *[f"        if (!(e.absentFields & (1ULL << {g['num']})) || e.{g['name']} != {cpp_type(g)}{{}}) x->set_{acc(g['name'])}(e.{g['name']});" for g in f["fields"]],
                     "    }"]
         return [f"    {{", f"        auto *x = p->mutable_{a}();",
                 *[f"        x->set_{acc(g['name'])}(n.{name}.{g['name']});" for g in f["fields"]],
@@ -95,7 +97,7 @@ def proto_setter(p, n, f):
         if f["type"] == "bool":
             return [f"    for (bool e : n.{name}) p->add_{a}(e);"]
         return [f"    for (const auto &e : n.{name}) p->add_{a}(e);"]
-    return [f"    p->set_{a}(n.{name});"]
+    return [f"    if (!(n.absentFields & (1ULL << {f['num']})) || n.{name} != {cpp_type(f)}{{}}) p->set_{a}(n.{name});"]
 
 
 def proto_getter(p, n, f, outer=""):
@@ -109,7 +111,7 @@ def proto_getter(p, n, f, outer=""):
                     f"    n->{name}.reserve(p.{a}_size());",
                     f"    for (const auto &e : p.{a}()) {{",
                     f"        {inner} x{{}};",
-                    *[f"        x.{g['name']} = e.{acc(g['name'])}();" for g in f["fields"]],
+                    *[f"        if (e.has_{acc(g['name'])}()) x.{g['name']} = e.{acc(g['name'])}(); else x.absentFields |= 1ULL << {g['num']};" for g in f["fields"]],
                     f"        n->{name}.push_back(std::move(x));",
                     "    }"]
         return [f"    {{", f"        const auto &e = p.{a}();",
@@ -117,7 +119,7 @@ def proto_getter(p, n, f, outer=""):
                 "    }"]
     if f.get("repeated"):
         return [f"    n->{name}.assign(p.{a}().begin(), p.{a}().end());"]
-    return [f"    n->{name} = p.{a}();"]
+    return [f"    if (p.has_{a}()) n->{name} = p.{a}(); else n->absentFields |= 1ULL << {f['num']};"]
 
 
 def radar_flat_encoder(spec_radar):

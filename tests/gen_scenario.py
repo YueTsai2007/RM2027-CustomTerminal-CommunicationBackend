@@ -100,6 +100,8 @@ def value_for(msg, field, salt):
 
 
 def build(name, spec, salt):
+    if name == "CommonCommand":
+        return {"cmd_type": 1, "param": 20}
     return {f["name"]: value_for(name, f, salt) for f in spec[name]}
 
 

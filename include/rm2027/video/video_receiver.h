@@ -103,6 +103,7 @@ private:
 
     // 组帧（只在 rx 线程访问）
     std::map<uint16_t, PendingFrame> pending_;
+    std::map<uint16_t, int64_t> completedAt_;
     bool haveNext_{false};
     uint16_t nextFrame_{0};
     uint16_t lastCompletedFrame_{0};
@@ -113,6 +114,7 @@ private:
     std::condition_variable auCv_;
     // (发送端帧编号, AU 数据)
     std::deque<std::pair<uint16_t, std::string>> auQueue_;
+    bool resetQueued_{false}; // 由解码线程在取下一帧时处理
     uint64_t auSeq_{0};
 
     // 最新帧槽位

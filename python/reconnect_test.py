@@ -81,6 +81,7 @@ def main():
     # ---- 3. 断线重连 + 重订阅完整性 ----
     print("-- 3/3 断线重连后重新订阅全部 topic --")
     srv.send_signal(signal.SIGKILL)
+    srv.wait()
     time.sleep(0.8)
     with lock:
         topics.clear()
@@ -91,7 +92,15 @@ def main():
     check(cli.connected, "重连耗时 %.1fs" % (time.time() - t0))
     check(wait_all(8), "重连后接收齐全 23 种下行指令（%d 种）" % len(topics))
 
+    cli.stop()
+    check(not cli.connected, "主动停止后连接标记清除")
+    cli.start()
+    cli.start()
+    with lock:
+        topics.clear()
+    check(wait_all(8), "重复启动后可重新收到全部下行消息")
     srv.kill()
+    srv.wait()
     cli.close()
 
     print()

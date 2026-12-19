@@ -49,8 +49,8 @@
     {
       "topic": "CommonCommand",
       "data": {
-        "cmd_type": 1600,
-        "param": 2600
+        "cmd_type": 1,
+        "param": 20
       }
     },
     {
